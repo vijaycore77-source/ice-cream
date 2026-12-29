@@ -108,7 +108,10 @@ def referral_count(user):
 def allowed_slots(user, tg_id):
     if is_admin(tg_id):
         return 9999
-    return 1 + (referral_count(user) // 2)
+    # 1 free slot. 5 referrals unlock unlimited accounts.
+    if referral_count(user) >= 5:
+        return 9999
+    return 1
 
 
 def used_slots(user):
@@ -127,29 +130,29 @@ def btn(text, callback_data=None, url=None, style=None, icon=None):
 
 def main_menu(is_admin=False):
     rows = [
-        [btn("Add Account", "add", style="primary", icon="5359664288241829619"),
-         btn("My Accounts", "accounts", style="primary", icon="5373141891321699086")],
-        [btn("Play Now", "playnow", style="success", icon="5891063600885273198"),
-         btn("Stop Run", "stoprun", style="danger", icon="5382224089295365367")],
-        [btn("Referral", "referral", style="success", icon="5471984997361523302"),
-         btn("Website", "website", style="primary", icon="5359664288241829619")],
-        [btn("Auto Status", "status", style="success", icon="5471984997361523302"),
-         btn("Remove Account", "remove_menu", style="danger", icon="5382224089295365367")],
-        [btn("Refresh", "home", style="primary", icon="5359664288241829619")],
+        [btn("🎮 Add Account", "add", style="primary", icon="5359664288241829619"),
+         btn("👤 My Accounts", "accounts", style="primary", icon="5373141891321699086")],
+        [btn("▶️ Play Now", "playnow", style="success", icon="5891063600885273198"),
+         btn("⏹️ Stop Run", "stoprun", style="danger", icon="5382224089295365367")],
+        [btn("🎁 Referral", "referral", style="success", icon="5471984997361523302"),
+         btn("🌐 Website", "website", style="primary", icon="5359664288241829619")],
+        [btn("📊 Auto Status", "status", style="success", icon="5471984997361523302"),
+         btn("🗑️ Remove Account", "remove_menu", style="danger", icon="5382224089295365367")],
+        [btn("🔄 Refresh", "home", style="primary", icon="5359664288241829619")],
     ]
     if is_admin:
-        rows.insert(4, [btn("Admin Panel", "admin", style="primary", icon="5359664288241829619")])
+        rows.insert(4, [btn("🛠️ Admin Panel", "admin", style="primary", icon="5359664288241829619")])
     return InlineKeyboardMarkup(rows)
 
 
 def back_menu():
-    return InlineKeyboardMarkup([[btn("Back", "home", style="primary", icon="5373141891321699086")]])
+    return InlineKeyboardMarkup([[btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")]])
 
 
 def join_menu():
     return InlineKeyboardMarkup([
-        [btn("Join Channel", url=CHANNEL_LINK, style="primary", icon="5359664288241829619")],
-        [btn("I Joined", "home", style="success", icon="5891063600885273198")],
+        [btn("📢 Join Channel", url=CHANNEL_LINK, style="primary", icon="5359664288241829619")],
+        [btn("✅ I Joined", "home", style="success", icon="5891063600885273198")],
     ])
 
 
@@ -191,7 +194,7 @@ async def ensure_joined(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
     if ok:
         return True
     msg = (
-        "Join the channel to use this bot.\n\n"
+        "🚫 Join the channel to use this bot.\n\n"
         f"Channel: {CHANNEL_LINK}\n"
         "After joining, tap the button below."
     )
@@ -508,7 +511,7 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
 
     if is_running(app, tg_id, phone):
         try:
-            await app.bot.send_message(tg_id, f"{mask_phone(phone)} is already running.")
+            await app.bot.send_message(tg_id, f"⏸️ {mask_phone(phone)} is already running.")
         except Exception:
             pass
         return
@@ -520,7 +523,7 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
         status_msg = await app.bot.send_message(
             tg_id,
             f"{mode} run started for {mask_phone(phone)}\nProgress: 0/{games}",
-            reply_markup=InlineKeyboardMarkup([[btn("Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
+            reply_markup=InlineKeyboardMarkup([[btn("🛑 Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
         )
     except Exception:
         pass
@@ -552,7 +555,7 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
             try:
                 await status_msg.edit_text(
                     text,
-                    reply_markup=InlineKeyboardMarkup([[btn("Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
+                    reply_markup=InlineKeyboardMarkup([[btn("🛑 Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
                 )
             except Exception:
                 pass
@@ -593,9 +596,9 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
         f"Points this run: {int(result.get('points', 0))}\n"
     )
     if result.get("error") == "login_expired":
-        summary += "\nLogin expired. Remove this account and add it again."
+        summary += "\n🔑 Login expired. Remove this account and add it again."
     elif result.get("error") == "stopped":
-        summary += "\nRun stopped by user."
+        summary += "\n⏹️ Run stopped by user."
     elif result.get("error"):
         summary += f"\nNote: {result.get('error')}"
 
@@ -657,22 +660,41 @@ def should_stop(app: Application, tg_id: int, phone: str) -> bool:
 # ---------------- Auto scheduler ----------------
 async def hourly_job(app: Application):
     log.info("Hourly job triggered")
+    now = datetime.now().strftime("%d-%m-%Y %I:%M %p")
     db = load_db()
+    total_accounts = 0
+    ran_users = 0
+
+    # notify admin
+    if ADMIN_ID:
+        try:
+            await app.bot.send_message(ADMIN_ID, f"Hourly auto run started at {now}.")
+        except Exception as e:
+            log.warning("Admin notify failed: %s", e)
+
     for tg_id, user in (db.get("users") or {}).items():
         accounts = (user or {}).get("accounts") or {}
         enabled = [p for p, a in accounts.items() if a.get("enabled", True) and a.get("token")]
         if not enabled:
             continue
+        ran_users += 1
+        total_accounts += len(enabled)
         try:
-            await app.bot.send_message(int(tg_id), f"Hourly auto run started ({len(enabled)} account(s)).")
-        except Exception:
-            pass
+            await app.bot.send_message(int(tg_id), f"Hourly auto run started at {now} ({len(enabled)} account(s)).")
+        except Exception as e:
+            log.warning("User notify failed %s: %s", tg_id, e)
         for phone in enabled:
             try:
                 await run_account_games(app, int(tg_id), phone, GAMES_PER_HOUR, manual=False)
             except Exception as e:
                 log.exception("Auto run failed for %s %s: %s", tg_id, phone, e)
             await asyncio.sleep(2)
+
+    if ADMIN_ID:
+        try:
+            await app.bot.send_message(ADMIN_ID, f"Hourly auto run finished. Users: {ran_users}, Accounts: {total_accounts}.")
+        except Exception:
+            pass
 
 
 # ---------------- Handlers ----------------
@@ -709,12 +731,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     slots = allowed_slots(user, tg_id)
     used = used_slots(user)
     refs = referral_count(user)
+    slot_text = "Unlimited" if slots >= 9999 else str(slots)
     text = (
         f"Hello {name}\n\n"
-        "Naturals Santa Catch Bot\n\n"
+        "🧸 Naturals Santa Catch Bot\n\n"
         f"- Auto play: {GAMES_PER_HOUR} games every hour\n"
-        f"- Accounts: {used}/{slots} used\n"
-        f"- Referrals: {refs} (2 referrals = 1 extra account slot)\n"
+        f"- Accounts: {used}/{slot_text}\n"
+        f"- Referrals: {refs}/5 (5 referrals = unlimited accounts)\n"
         "- Session stays saved\n\n"
         "Choose an option below."
     )
@@ -735,10 +758,11 @@ async def menu_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
     next_hour = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1))
     mins = int((next_hour - now).total_seconds() // 60)
     running = get_running_count(context.application, update.effective_user.id)
+    slot_text = "Unlimited" if slots >= 9999 else str(slots)
     text = (
-        "Naturals Santa Catch Bot\n\n"
-        f"Accounts: {acc_count}/{slots}\n"
-        f"Referrals: {refs}\n"
+        "🧸 Naturals Santa Catch Bot\n\n"
+        f"Accounts: {acc_count}/{slot_text}\n"
+        f"Referrals: {refs}/5\n"
         f"Running now: {running}\n"
         f"Auto play: {GAMES_PER_HOUR} games/hour per account\n"
         f"Next auto run: {next_hour.strftime('%I:%M %p')} ({mins} min)\n\n"
@@ -762,7 +786,7 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mins = int((next_hour - now).total_seconds() // 60)
 
     lines = [
-        "Bot Status",
+        "📊 Bot Status",
         f"Time: {now.strftime('%d-%m-%Y %I:%M %p')}",
         f"Next auto run: {next_hour.strftime('%I:%M %p')} (in {mins} min)",
         f"Accounts: {len(accounts)}",
@@ -793,7 +817,7 @@ async def accounts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(db, update.effective_user.id)
     accounts = user.get("accounts") or {}
     if not accounts:
-        await q.edit_message_text("No accounts saved.", reply_markup=back_menu())
+        await q.edit_message_text("📭 No accounts saved.", reply_markup=back_menu())
         return
     lines = ["Saved Accounts\n"]
     for phone, acc in accounts.items():
@@ -815,24 +839,24 @@ async def add_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     used = used_slots(user)
     if used >= slots:
         refs = referral_count(user)
-        need = 2 - (refs % 2)
+        need = max(0, 5 - refs)
         await q.edit_message_text(
-            "No account slot available.\n\n"
+            "🚫 No account slot available.\n\n"
             f"Accounts used: {used}/{slots}\n"
-            f"Your referrals: {refs}\n\n"
+            f"Your referrals: {refs}/5\n\n"
             "You get 1 free account slot.\n"
-            "For every 2 referrals, you get 1 extra account slot.\n"
-            f"Refer {need} more user(s) to unlock the next slot.",
+            "Complete 5 referrals to unlock unlimited account slots.\n"
+            f"Refer {need} more user(s) to unlock unlimited slots.",
             reply_markup=InlineKeyboardMarkup([
-                [btn("Get Referral Link", "referral", style="success", icon="5471984997361523302")],
-                [btn("Back", "home", style="primary", icon="5373141891321699086")],
+                [btn("🎁 Get Referral Link", "referral", style="success", icon="5471984997361523302")],
+                [btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")],
             ]),
         )
         return ConversationHandler.END
 
     context.user_data["add"] = {}
     await q.edit_message_text(
-        "Send your 10-digit mobile number.\n\nExample: 9876543210\n\nType /cancel to stop.",
+        "📱 Send your 10-digit mobile number.\n\nExample: 9876543210\n\nType /cancel to stop.",
         reply_markup=back_menu(),
     )
     return WAIT_PHONE
@@ -843,7 +867,7 @@ async def add_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
     phone = clean_phone(update.message.text)
     if len(phone) != 10:
-        await update.message.reply_text("Invalid number. Send a 10-digit mobile number.")
+        await update.message.reply_text("📵 Invalid number. Send a 10-digit mobile number.")
         return WAIT_PHONE
 
     account = {"phone": phone, "device_id": str(uuid.uuid4()), "enabled": True}
@@ -864,14 +888,14 @@ async def add_otp(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
     otp = "".join(c for c in (update.message.text or "") if c.isdigit())
     if len(otp) != 4:
-        await update.message.reply_text("Enter a valid 4-digit OTP.")
+        await update.message.reply_text("🔢 Enter a valid 4-digit OTP.")
         return WAIT_OTP
 
     data = context.user_data.get("add") or {}
     phone = data.get("phone")
     device_id = data.get("device_id")
     if not phone or not device_id:
-        await update.message.reply_text("Session expired. Press /start.")
+        await update.message.reply_text("⏳ Session expired. Press /start.")
         return ConversationHandler.END
 
     account = {"phone": phone, "device_id": device_id, "enabled": True}
@@ -881,12 +905,12 @@ async def add_otp(update: Update, context: ContextTypes.DEFAULT_TYPE):
             None, lambda: api(s, "verify/", "POST", {"phone": phone, "otp": otp, "consent": True})
         )
     except ApiError as e:
-        await update.message.reply_text(f"Login failed: {e.message}\nSend OTP again or type /cancel.")
+        await update.message.reply_text(f"🔑 Login failed: {e.message}\nSend OTP again or type /cancel.")
         return WAIT_OTP
 
     token = res.get("token") if isinstance(res, dict) else None
     if not token:
-        await update.message.reply_text("Login failed. Try again with /start.")
+        await update.message.reply_text("🔑 Login failed. Try again with /start.")
         return ConversationHandler.END
 
     account["token"] = token
@@ -894,7 +918,7 @@ async def add_otp(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(db, update.effective_user.id)
     # slot check again (safe)
     if phone not in (user.get("accounts") or {}) and used_slots(user) >= allowed_slots(user, update.effective_user.id):
-        await update.message.reply_text("No slot available. Refer more users to unlock slots.", reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
+        await update.message.reply_text("🚫 No slot available. Refer more users to unlock slots.", reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
         return ConversationHandler.END
     user.setdefault("accounts", {})[phone] = account
     save_db(db)
@@ -902,8 +926,9 @@ async def add_otp(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     slots = allowed_slots(user, update.effective_user.id)
     used = used_slots(user)
+    slot_text = "Unlimited" if slots >= 9999 else str(slots)
     await update.message.reply_text(
-        f"Account added: {mask_phone(phone)}\nSession saved. This account will run in hourly auto play.\n\nAccounts: {used}/{slots}",
+        f"✅ Account added: {mask_phone(phone)}\nSession saved. This account will run in hourly auto play.\n\nAccounts: {used}/{slot_text}",
         reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)),
     )
     return ConversationHandler.END
@@ -911,7 +936,7 @@ async def add_otp(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("add", None)
-    await update.message.reply_text("Cancelled.", reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
+    await update.message.reply_text("🚫 Cancelled.", reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
     return ConversationHandler.END
 
 
@@ -925,10 +950,10 @@ async def remove_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(db, update.effective_user.id)
     accounts = user.get("accounts") or {}
     if not accounts:
-        await q.edit_message_text("No accounts to remove.", reply_markup=back_menu())
+        await q.edit_message_text("🗑️ No accounts to remove.", reply_markup=back_menu())
         return
-    rows = [[btn(f"Remove {mask_phone(p)}", f"rm:{p}", style="danger", icon="5382224089295365367")] for p in accounts.keys()]
-    rows.append([btn("Back", "home", style="primary", icon="5373141891321699086")])
+    rows = [[btn(f"🗑️ Remove {mask_phone(p)}", f"rm:{p}", style="danger", icon="5382224089295365367")] for p in accounts.keys()]
+    rows.append([btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")])
     await q.edit_message_text("Select an account to remove.", reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -943,9 +968,9 @@ async def remove_account(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if phone in user.get("accounts", {}):
         del user["accounts"][phone]
         save_db(db)
-        await q.edit_message_text(f"Removed: {mask_phone(phone)}", reply_markup=back_menu())
+        await q.edit_message_text(f"✅ Removed: {mask_phone(phone)}", reply_markup=back_menu())
     else:
-        await q.edit_message_text("Account not found.", reply_markup=back_menu())
+        await q.edit_message_text("❌ Account not found.", reply_markup=back_menu())
 
 
 # ----- Play now / stop -----
@@ -958,14 +983,14 @@ async def play_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(db, update.effective_user.id)
     accounts = [p for p, a in (user.get("accounts") or {}).items() if a.get("enabled", True) and a.get("token")]
     if not accounts:
-        await q.edit_message_text("No accounts found. Add an account first.", reply_markup=back_menu())
+        await q.edit_message_text("📭 No accounts found. Add an account first.", reply_markup=back_menu())
         return
     await q.edit_message_text(f"Starting {len(accounts)} account(s)...", reply_markup=back_menu())
 
     async def _run():
         for phone in accounts:
             if should_stop(context.application, update.effective_user.id, phone):
-                set_running(context.application, update.effective_user.id, phone, False)
+                continue
             try:
                 await run_account_games(context.application, update.effective_user.id, phone, GAMES_PER_HOUR, manual=True)
             except Exception as e:
@@ -985,7 +1010,7 @@ async def stop_run(update: Update, context: ContextTypes.DEFAULT_TYPE):
         names = ", ".join(mask_phone(p) for p in stopped)
         await q.edit_message_text(f"Stop requested for: {names}", reply_markup=back_menu())
     else:
-        await q.edit_message_text("No active run right now.", reply_markup=back_menu())
+        await q.edit_message_text("ℹ️ No active run right now.", reply_markup=back_menu())
 
 
 async def stop_one(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1013,22 +1038,26 @@ async def referral_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     slots = allowed_slots(user, update.effective_user.id)
     used = used_slots(user)
     link = f"https://t.me/{BOT_USERNAME}?start=ref_{update.effective_user.id}"
-    need = 2 - (refs % 2)
+    need = max(0, 5 - refs)
+    slot_text = "Unlimited" if slots >= 9999 else str(slots)
     text = (
         "Referral System\n\n"
         f"Your link:\n{link}\n\n"
-        f"Referrals: {refs}\n"
-        f"Accounts: {used}/{slots}\n\n"
+        f"Referrals: {refs}/5\n"
+        f"Accounts: {used}/{slot_text}\n\n"
         "Rules:\n"
         "- 1 free account slot for everyone\n"
-        "- 2 referrals = 1 extra account slot\n"
-        f"- Next slot unlock in: {need} more referral(s)\n"
+        "- Complete 5 referrals to unlock unlimited accounts\n"
     )
+    if slots >= 9999 and not is_admin(update.effective_user.id):
+        text += "- Status: Unlimited unlocked\n"
+    elif not is_admin(update.effective_user.id):
+        text += f"- Need {need} more referral(s) for unlimited\n"
     if is_admin(update.effective_user.id):
         text += "\nAdmin access: unlimited slots."
     await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
-        [btn("Open Website", url=WEBSITE_URL, style="primary", icon="5359664288241829619")],
-        [btn("Back", "home", style="primary", icon="5373141891321699086")],
+        [btn("🌐 Open Website", url=WEBSITE_URL, style="primary", icon="5359664288241829619")],
+        [btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")],
     ]))
 
 
@@ -1054,57 +1083,84 @@ async def website_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Check points and rewards on the website."
     )
     await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup([
-        [btn("Open Website", url=WEBSITE_URL, style="success", icon="5891063600885273198")],
-        [btn("Back", "home", style="primary", icon="5373141891321699086")],
+        [btn("🌐 Open Website", url=WEBSITE_URL, style="success", icon="5891063600885273198")],
+        [btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")],
     ]))
 
 
 # ----- Admin panel -----
-async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # command version
-    if not await ensure_joined(update, context):
-        return
-    if not is_admin(update.effective_user.id):
-        await update.message.reply_text("Admin only.")
-        return
-    # reuse logic by faking callback-like send
+def _admin_page(app: Application, page: int = 0):
     db = load_db()
-    users = db.get("users") or {}
-    lines = ["ADMIN PANEL\n"]
+    users = list((db.get("users") or {}).items())
     total_points = 0.0
     total_wins = 0
     total_accounts = 0
-    for tg_id, u in users.items():
+    for tg_id, u in users:
+        for _, acc in ((u or {}).get("accounts") or {}).items():
+            total_accounts += 1
+            total_points += float(acc.get("total_points", 0))
+            total_wins += int(acc.get("total_wins", 0))
+
+    per_page = 1  # one user per page
+    total_pages = max(1, (len(users) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
+
+    lines = ["ADMIN PANEL"]
+    lines.append(f"Users: {len(users)} | Accounts: {total_accounts}")
+    lines.append(f"Total points: {int(total_points)} | Total wins: {total_wins}")
+    lines.append(f"Page: {page + 1}/{total_pages}")
+    lines.append("")
+
+    if users:
+        tg_id, u = users[page]
         accounts = (u or {}).get("accounts") or {}
         refs = referral_count(u or {})
-        lines.append(f"User: {tg_id} | refs:{refs} | slots:{allowed_slots(u or {}, int(tg_id))}")
+        lines.append(f"User: {tg_id}")
+        lines.append(f"Referrals: {refs} | Slots: {allowed_slots(u or {}, int(tg_id))}")
         if not accounts:
-            lines.append("  (no accounts)")
-            lines.append("")
-            continue
+            lines.append("No accounts")
         for phone, acc in accounts.items():
-            total_accounts += 1
-            pts = float(acc.get("total_points", 0))
+            pts = int(float(acc.get("total_points", 0)))
             wins = int(acc.get("total_wins", 0))
             runs = int(acc.get("total_runs", 0))
             last_status = acc.get("last_status", "-")
             last_run = acc.get("last_run", "-")
             enabled = "ON" if acc.get("enabled", True) else "OFF"
-            running = "RUNNING" if is_running(context.application, int(tg_id), phone) else "IDLE"
-            total_points += pts
-            total_wins += wins
-            lines.append(f"  {mask_phone(phone)} | pts:{int(pts)} | wins:{wins} | runs:{runs} | {enabled} | {running}")
-            lines.append(f"    last: {last_run} | status: {last_status}")
-        lines.append("")
-    lines.insert(1, f"Total users: {len(users)}")
-    lines.insert(2, f"Total accounts: {total_accounts}")
-    lines.insert(3, f"Total points claimed: {int(total_points)}")
-    lines.insert(4, f"Total wins: {total_wins}")
-    lines.insert(5, "")
+            running = "RUNNING" if is_running(app, int(tg_id), phone) else "IDLE"
+            lines.append("")
+            lines.append(f"{mask_phone(phone)}")
+            lines.append(f"Points: {pts} | Wins: {wins} | Runs: {runs}")
+            lines.append(f"Status: {enabled} | {running}")
+            lines.append(f"Last: {last_run}")
+            lines.append(f"Result: {last_status}")
+    else:
+        lines.append("No users yet.")
+
     text = "\n".join(lines)
     if len(text) > 3800:
         text = text[:3800] + "\n...(truncated)"
-    await update.message.reply_text(text, reply_markup=back_menu())
+
+    nav = []
+    if page > 0:
+        nav.append(btn("⏪ Prev", f"admin:{page-1}", style="primary", icon="5373141891321699086"))
+    if page < total_pages - 1:
+        nav.append(btn("⏭️ Next", f"admin:{page+1}", style="primary", icon="5373141891321699086"))
+    rows = []
+    if nav:
+        rows.append(nav)
+    rows.append([btn("⚡ Run Auto Now", "admin_run_now", style="success", icon="5891063600885273198")])
+    rows.append([btn("⬅️ Back", "home", style="primary", icon="5373141891321699086")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await ensure_joined(update, context):
+        return
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("🛠️ Admin only.")
+        return
+    text, markup = _admin_page(context.application, 0)
+    await update.message.reply_text(text, reply_markup=markup)
 
 
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1113,61 +1169,60 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     if not is_admin(update.effective_user.id):
-        await q.edit_message_text("Admin only.", reply_markup=back_menu())
+        await q.edit_message_text("🛠️ Admin only.", reply_markup=back_menu())
         return
+    page = 0
+    if q.data.startswith("admin:"):
+        try:
+            page = int(q.data.split(":", 1)[1])
+        except Exception:
+            page = 0
+    text, markup = _admin_page(context.application, page)
+    await q.edit_message_text(text, reply_markup=markup)
 
-    db = load_db()
-    users = db.get("users") or {}
-    lines = ["ADMIN PANEL\n"]
-    total_points = 0.0
-    total_wins = 0
-    total_accounts = 0
 
-    for tg_id, u in users.items():
-        accounts = (u or {}).get("accounts") or {}
-        refs = referral_count(u or {})
-        lines.append(f"User: {tg_id} | refs:{refs} | slots:{allowed_slots(u or {}, int(tg_id))}")
-        if not accounts:
-            lines.append("  (no accounts)")
-            lines.append("")
-            continue
-        for phone, acc in accounts.items():
-            total_accounts += 1
-            pts = float(acc.get("total_points", 0))
-            wins = int(acc.get("total_wins", 0))
-            runs = int(acc.get("total_runs", 0))
-            last_status = acc.get("last_status", "-")
-            last_run = acc.get("last_run", "-")
-            enabled = "ON" if acc.get("enabled", True) else "OFF"
-            running = "RUNNING" if is_running(context.application, int(tg_id), phone) else "IDLE"
-            total_points += pts
-            total_wins += wins
-            lines.append(
-                f"  {mask_phone(phone)} | pts:{int(pts)} | wins:{wins} | runs:{runs} | {enabled} | {running}"
-            )
-            lines.append(f"    last: {last_run} | status: {last_status}")
-        lines.append("")
-
-    lines.insert(1, f"Total users: {len(users)}")
-    lines.insert(2, f"Total accounts: {total_accounts}")
-    lines.insert(3, f"Total points claimed: {int(total_points)}")
-    lines.insert(4, f"Total wins: {total_wins}")
-    lines.insert(5, "")
-
-    text = "\n".join(lines)
-    # Telegram message limit safety
-    if len(text) > 3800:
-        text = text[:3800] + "\n...(truncated)"
-    await q.edit_message_text(text, reply_markup=back_menu())
+async def admin_run_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await ensure_joined(update, context):
+        return
+    q = update.callback_query
+    await q.answer("Started")
+    if not is_admin(update.effective_user.id):
+        await q.edit_message_text("🛠️ Admin only.", reply_markup=back_menu())
+        return
+    await q.edit_message_text("Manual auto-run started for all accounts.", reply_markup=back_menu())
+    asyncio.create_task(hourly_job(context.application))
 
 
 # ---------------- Main ----------------
 async def post_init(app: Application):
-    scheduler = AsyncIOScheduler(timezone=os.environ.get("TZ", "Asia/Kolkata"))
-    scheduler.add_job(hourly_job, CronTrigger(minute=0), args=[app], id="hourly", replace_existing=True)
+    tz = os.environ.get("TZ", "Asia/Kolkata")
+    scheduler = AsyncIOScheduler(timezone=tz)
+    scheduler.add_job(
+        hourly_job,
+        CronTrigger(minute=0, timezone=tz),
+        args=[app],
+        id="hourly",
+        replace_existing=True,
+        misfire_grace_time=300,
+        coalesce=True,
+    )
     scheduler.start()
     app.bot_data["scheduler"] = scheduler
-    log.info("Scheduler started (hourly at :00)")
+    next_run = None
+    job = scheduler.get_job("hourly")
+    if job and job.next_run_time:
+        next_run = job.next_run_time.strftime("%d-%m-%Y %I:%M %p %Z")
+    log.info("Scheduler started. Next run: %s", next_run)
+
+    # Startup notify to admin
+    if ADMIN_ID:
+        try:
+            await app.bot.send_message(
+                ADMIN_ID,
+                f"Bot started.\nAuto play: every hour at :00 ({tz})\nNext run: {next_run or '-'}",
+            )
+        except Exception as e:
+            log.warning("Startup notify failed: %s", e)
 
 
 def main():
@@ -1187,7 +1242,7 @@ def main():
     )
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("admin", lambda u, c: admin_panel_cmd(u, c)))
+    app.add_handler(CommandHandler("/admin", admin_panel_cmd))
     app.add_handler(add_conv)
     app.add_handler(CallbackQueryHandler(menu_home, pattern="^home$"))
     app.add_handler(CallbackQueryHandler(status_cmd, pattern="^status$"))
@@ -1199,7 +1254,8 @@ def main():
     app.add_handler(CallbackQueryHandler(stop_one, pattern="^stop:"))
     app.add_handler(CallbackQueryHandler(referral_cmd, pattern="^referral$"))
     app.add_handler(CallbackQueryHandler(website_cmd, pattern="^website$"))
-    app.add_handler(CallbackQueryHandler(admin_panel, pattern="^admin$"))
+    app.add_handler(CallbackQueryHandler(admin_run_now, pattern="^admin_run_now$"))
+    app.add_handler(CallbackQueryHandler(admin_panel, pattern="^admin($|:)"))
 
     print("Bot started...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
