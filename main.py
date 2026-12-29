@@ -16,6 +16,7 @@ import os
 import random
 import time
 import uuid
+import warnings
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1231,18 +1232,21 @@ def main():
 
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
 
-    add_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(add_start, pattern="^add$")],
-        states={
-            WAIT_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_phone)],
-            WAIT_OTP: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_otp)],
-        },
-        fallbacks=[CommandHandler("cancel", cancel), CallbackQueryHandler(menu_home, pattern="^home$")],
-        per_message=False,
-    )
+    with warnings.catch_warnings():
+        # PTB warns for CallbackQueryHandler + per_message=False (unavoidable here:
+        # the add flow mixes a button callback with text input states).
+        warnings.filterwarnings("ignore", message=".*per_message=False.*")
+        add_conv = ConversationHandler(
+            entry_points=[CallbackQueryHandler(add_start, pattern="^add$")],
+            states={
+                WAIT_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_phone)],
+                WAIT_OTP: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_otp)],
+            },
+            fallbacks=[CommandHandler("cancel", cancel), CallbackQueryHandler(menu_home, pattern="^home$")],
+        )
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("/admin", admin_panel_cmd))
+    app.add_handler(CommandHandler("admin", admin_panel_cmd))
     app.add_handler(add_conv)
     app.add_handler(CallbackQueryHandler(menu_home, pattern="^home$"))
     app.add_handler(CallbackQueryHandler(status_cmd, pattern="^status$"))
