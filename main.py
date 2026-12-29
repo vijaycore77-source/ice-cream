@@ -93,19 +93,48 @@ def get_user(db, tg_id):
 
 
 # ---------------- UI ----------------
-def main_menu():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ Account Add", callback_data="add"),
-         InlineKeyboardButton("📋 My Accounts", callback_data="accounts")],
-        [InlineKeyboardButton("▶️ Play Now (10)", callback_data="playnow"),
-         InlineKeyboardButton("⏱ Auto Status", callback_data="status")],
-        [InlineKeyboardButton("🗑 Remove Account", callback_data="remove_menu"),
-         InlineKeyboardButton("🔄 Refresh", callback_data="home")],
-    ])
+def btn(text, callback_data=None, url=None, style=None, icon=None):
+    kwargs = {}
+    if style:
+        kwargs["style"] = style
+    if icon:
+        kwargs["icon_custom_emoji_id"] = icon
+    return InlineKeyboardButton(text, callback_data=callback_data, url=url, api_kwargs=kwargs if kwargs else None)
+
+
+def main_menu(is_admin=False):
+    rows = [
+        [btn("Add Account", "add", style="primary", icon="5359664288241829619"),
+         btn("My Accounts", "accounts", icon="5373141891321699086")],
+        [btn("Play Now (10)", "playnow", style="success", icon="5891063600885273198"),
+         btn("Stop Run", "stoprun", style="danger", icon="5382224089295365367")],
+        [btn("Auto Status", "status", icon="5471984997361523302"),
+         btn("Remove Account", "remove_menu", style="danger", icon="5382224089295365367")],
+        [btn("Refresh", "home")],
+    ]
+    if is_admin:
+        rows.insert(3, [btn("Admin Panel", "admin", style="primary", icon="5359664288241829619")])
+    return InlineKeyboardMarkup(rows)
 
 
 def back_menu():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="home")]])
+    return InlineKeyboardMarkup([[btn("Back", "home")]])
+
+
+def join_menu():
+    return InlineKeyboardMarkup([
+        [btn("Join Channel", url=CHANNEL_LINK, style="primary", icon="5359664288241829619")],
+        [btn("Joined, Check", "home", style="success", icon="5891063600885273198")],
+    ])
+
+
+def mask_phone(phone):
+    p = clean_phone(phone)
+    if len(p) >= 10:
+        return p[:2] + "******" + p[-2:]
+    if len(p) >= 4:
+        return p[:2] + "*" * (len(p) - 4) + p[-2:]
+    return "****"
 
 
 def join_menu():
@@ -344,7 +373,7 @@ def session_start_ts(token):
 
 
 # ---------------- Game runner ----------------
-def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None):
+def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None, stop_check=None):
     """Sync function: plays `games` rounds for one account. Returns summary dict."""
     s = make_session(account)
     wins = 0
@@ -354,6 +383,10 @@ def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None):
     last_error = ""
 
     for i in range(1, games + 1):
+        if stop_check and stop_check():
+            return {"ok": True, "wins": wins, "fails": fails, "points": total_points,
+                    "error": "stopped", "message": "User ne stop kiya."}
+
         try:
             d = api(s, "games/santa-catch/start/", "POST", {})
         except ApiError as e:
@@ -366,9 +399,12 @@ def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None):
                 last_error = "rate_limited"
                 if progress_cb:
                     progress_cb(i, games, "rate limit, 60s wait...")
-                time.sleep(60)
-                # don't count this as a played game; retry same slot
-                # but keep simple: move on
+                # sleep in chunks so stop works
+                for _ in range(60):
+                    if stop_check and stop_check():
+                        return {"ok": True, "wins": wins, "fails": fails, "points": total_points,
+                                "error": "stopped", "message": "User ne stop kiya."}
+                    time.sleep(1)
                 continue
             time.sleep(3)
             continue
@@ -391,7 +427,17 @@ def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None):
         if progress_cb:
             progress_cb(i, games, f"playing ({real_sec}s)...")
 
-        time.sleep(wait)
+        # sleep in chunks so stop works
+        end_at = time.time() + wait
+        while time.time() < end_at:
+            if stop_check and stop_check():
+                return {"ok": True, "wins": wins, "fails": fails, "points": total_points,
+                        "error": "stopped", "message": "User ne stop kiya."}
+            time.sleep(min(1.0, end_at - time.time()))
+
+        if stop_check and stop_check():
+            return {"ok": True, "wins": wins, "fails": fails, "points": total_points,
+                    "error": "stopped", "message": "User ne stop kiya."}
 
         payload = dict(sim)
         payload["session"] = session_tok
@@ -403,13 +449,13 @@ def play_games_for_account(account, games=GAMES_PER_HOUR, progress_cb=None):
             pts = 0
             if isinstance(res, dict):
                 pts = float(res.get("points") or 0)
-            total_points += pts if pts else 100.0
+            got = pts if pts else 100.0
+            total_points += got
             if progress_cb:
-                progress_cb(i, games, f"done +{int(pts) if pts else 100} pts")
+                progress_cb(i, games, f"done +{int(got)} pts")
         except ApiError as e:
             last_error = f"{e.code}: {e.message}"
             if e.code in ("already_played", "rate_limited") or e.status == 429:
-                # limit hit for this hour
                 if progress_cb:
                     progress_cb(i, games, f"limit: {e.message}")
                 break
@@ -442,32 +488,25 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
     if not acc:
         return
 
+    if is_running(app, tg_id, phone):
+        try:
+            await app.bot.send_message(tg_id, f"{mask_phone(phone)} already chal raha hai.")
+        except Exception:
+            pass
+        return
+
+    set_running(app, tg_id, phone, True)
     status_msg = None
     try:
         status_msg = await app.bot.send_message(
             tg_id,
-            f"▶️ {phone} ke liye {'manual' if manual else 'auto'} play shuru...\n0/{games} done",
+            f"▶️ {mask_phone(phone)} ke liye {'manual' if manual else 'auto'} play shuru...\n0/{games} done",
+            reply_markup=InlineKeyboardMarkup([[btn("Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
         )
     except Exception:
         pass
 
-    last_edit = [0.0]
     last_text = [""]
-
-    def progress(i, total, note):
-        now = time.time()
-        text = f"▶️ {phone}\nProgress: {i}/{total}\nStatus: {note}"
-        if now - last_edit[0] < 4 and i < total:
-            return
-        last_edit[0] = now
-        last_text[0] = text
-        if status_msg:
-            try:
-                asyncio.get_running_loop()
-            except Exception:
-                return
-
-    # Run sync play in thread; use a queue-like approach via simple callback
     loop = asyncio.get_running_loop()
     progress_state = {"i": 0, "total": games, "note": "starting..."}
 
@@ -476,61 +515,124 @@ async def run_account_games(app: Application, tg_id: int, phone: str, games=GAME
         progress_state["total"] = total
         progress_state["note"] = note
 
+    reporter_task_done = {"done": False}
+
     async def reporter():
         while not reporter_task_done["done"]:
             await asyncio.sleep(4)
             if not status_msg:
                 continue
-            text = f"▶️ {phone}\nProgress: {progress_state['i']}/{progress_state['total']}\nStatus: {progress_state['note']}"
+            text = (
+                f"▶️ {mask_phone(phone)}\n"
+                f"Progress: {progress_state['i']}/{progress_state['total']}\n"
+                f"Status: {progress_state['note']}"
+            )
             if text == last_text[0]:
                 continue
             last_text[0] = text
             try:
-                await status_msg.edit_text(text)
+                await status_msg.edit_text(
+                    text,
+                    reply_markup=InlineKeyboardMarkup([[btn("Stop This", f"stop:{phone}", style="danger", icon="5382224089295365367")]]),
+                )
             except Exception:
                 pass
 
-    reporter_task_done = {"done": False}
     rep = asyncio.create_task(reporter())
     try:
-        result = await loop.run_in_executor(None, lambda: play_games_for_account(acc, games, cb))
+        result = await loop.run_in_executor(
+            None,
+            lambda: play_games_for_account(
+                acc, games, cb, stop_check=lambda: should_stop(app, tg_id, phone)
+            ),
+        )
     finally:
         reporter_task_done["done"] = True
         try:
             await rep
         except Exception:
             pass
+        set_running(app, tg_id, phone, False)
 
-    # Save back (token may have been unchanged; but keep)
+    # Save stats
     db = load_db()
     user = get_user(db, tg_id)
-    if phone in user["accounts"]:
-        # keep enabled flag
-        user["accounts"][phone].update({"last_run": datetime.now().isoformat(timespec="seconds"),
-                                        "last_result": result})
+    if phone in user.get("accounts", {}):
+        a = user["accounts"][phone]
+        a["last_run"] = datetime.now().isoformat(timespec="seconds")
+        a["last_result"] = result
+        a["total_points"] = float(a.get("total_points", 0)) + float(result.get("points", 0))
+        a["total_wins"] = int(a.get("total_wins", 0)) + int(result.get("wins", 0))
+        a["total_runs"] = int(a.get("total_runs", 0)) + 1
+        a["last_status"] = "stopped" if result.get("error") == "stopped" else ("ok" if result.get("ok") else result.get("error", "error"))
         save_db(db)
 
     summary = (
-        f"✅ {phone} complete\n"
+        f"✅ {mask_phone(phone)} complete\n"
         f"Games OK: {result.get('wins', 0)}/{games}\n"
         f"Fail/Skip: {result.get('fails', 0)}\n"
-        f"Points: {int(result.get('points', 0))}\n"
+        f"Points (is run): {int(result.get('points', 0))}\n"
     )
     if result.get("error") == "login_expired":
-        summary += "\n⚠️ Login expire ho gaya. Is account ko Remove karke dubara Add karo."
+        summary += "\nLogin expire ho gaya. Is account ko Remove karke dubara Add karo."
+    elif result.get("error") == "stopped":
+        summary += "\nRun stop kar diya gaya."
     elif result.get("error"):
         summary += f"\nNote: {result.get('error')}"
 
     try:
         if status_msg:
-            await status_msg.edit_text(summary)
+            await status_msg.edit_text(summary, reply_markup=back_menu())
         else:
-            await app.bot.send_message(tg_id, summary)
+            await app.bot.send_message(tg_id, summary, reply_markup=back_menu())
     except Exception:
         try:
-            await app.bot.send_message(tg_id, summary)
+            await app.bot.send_message(tg_id, summary, reply_markup=back_menu())
         except Exception:
             pass
+
+
+# ---------------- Running control ----------------
+def _running_map(app: Application):
+    return app.bot_data.setdefault("running", {})
+
+
+def get_running_count(app: Application, tg_id: int) -> int:
+    m = _running_map(app)
+    return sum(1 for (uid, _), v in m.items() if uid == tg_id and v.get("active"))
+
+
+def is_running(app: Application, tg_id: int, phone: str) -> bool:
+    return bool(_running_map(app).get((tg_id, phone), {}).get("active"))
+
+
+def set_running(app: Application, tg_id: int, phone: str, active: bool):
+    m = _running_map(app)
+    key = (tg_id, phone)
+    if active:
+        m[key] = {"active": True, "stop": False, "started": datetime.now().isoformat(timespec="seconds")}
+    else:
+        if key in m:
+            m[key]["active"] = False
+            m[key]["stop"] = False
+
+
+def request_stop(app: Application, tg_id: int, phone: str = None):
+    m = _running_map(app)
+    stopped = []
+    for (uid, ph), v in m.items():
+        if uid != tg_id:
+            continue
+        if phone and ph != phone:
+            continue
+        if v.get("active"):
+            v["stop"] = True
+            stopped.append(ph)
+    return stopped
+
+
+def should_stop(app: Application, tg_id: int, phone: str) -> bool:
+    return bool(_running_map(app).get((tg_id, phone), {}).get("stop"))
 
 
 # ---------------- Auto scheduler ----------------
@@ -555,6 +657,10 @@ async def hourly_job(app: Application):
 
 
 # ---------------- Handlers ----------------
+def is_admin(user_id):
+    return bool(ADMIN_ID) and int(user_id) == int(ADMIN_ID)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await ensure_joined(update, context):
         return
@@ -562,12 +668,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         f"Namaste {name}!\n\n"
         "Naturals Santa Catch Auto Bot\n"
-        f"• Har ghante {GAMES_PER_HOUR} games auto\n"
-        "• Multiple accounts add kar sakte ho\n"
-        "• Session save rehta hai (OTP baar baar nahi)\n\n"
+        f"- Har ghante {GAMES_PER_HOUR} games auto\n"
+        "- Multiple accounts add kar sakte ho\n"
+        "- Session save rehta hai (OTP baar baar nahi)\n"
+        "- Play Now se turant chala sakte ho\n"
+        "- Stop Run se chalti process rok sakte ho\n\n"
         "Neeche button se start karo."
     )
-    await update.message.reply_text(text, reply_markup=main_menu())
+    await update.message.reply_text(text, reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
 
 
 async def menu_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -581,14 +689,16 @@ async def menu_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = datetime.now()
     next_hour = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1))
     mins = int((next_hour - now).total_seconds() // 60)
+    running = get_running_count(context.application, update.effective_user.id)
     text = (
-        "🍦 Naturals Santa Catch Bot\n\n"
+        "Naturals Santa Catch Bot\n\n"
         f"Accounts: {acc_count}\n"
+        f"Running now: {running}\n"
         f"Auto: har ghante {GAMES_PER_HOUR} games / account\n"
-        f"Next run: {next_hour.strftime('%I:%M %p')} ({mins} min)\n\n"
+        f"Next auto run: {next_hour.strftime('%I:%M %p')} ({mins} min)\n\n"
         "Neeche button use karo."
     )
-    await q.edit_message_text(text, reply_markup=main_menu())
+    await q.edit_message_text(text, reply_markup=main_menu(is_admin=is_admin(update.effective_user.id)))
     return ConversationHandler.END
 
 
@@ -762,7 +872,7 @@ async def remove_account(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("Account nahi mila.", reply_markup=back_menu())
 
 
-# ----- Play now -----
+# ----- Play now / stop -----
 async def play_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await ensure_joined(update, context):
         return
@@ -778,6 +888,9 @@ async def play_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     async def _run():
         for phone in accounts:
+            if should_stop(context.application, update.effective_user.id, phone):
+                # clear stale stop
+                set_running(context.application, update.effective_user.id, phone, False)
             try:
                 await run_account_games(context.application, update.effective_user.id, phone, GAMES_PER_HOUR, manual=True)
             except Exception as e:
@@ -785,6 +898,128 @@ async def play_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await asyncio.sleep(2)
 
     asyncio.create_task(_run())
+
+
+async def stop_run(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await ensure_joined(update, context):
+        return
+    q = update.callback_query
+    await q.answer()
+    stopped = request_stop(context.application, update.effective_user.id)
+    if stopped:
+        names = ", ".join(mask_phone(p) for p in stopped)
+        await q.edit_message_text(f"Stop request bhej di gayi: {names}\nThodi der mein ruk jayega.", reply_markup=back_menu())
+    else:
+        await q.edit_message_text("Abhi koi run chal nahi raha.", reply_markup=back_menu())
+
+
+async def stop_one(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await ensure_joined(update, context):
+        return
+    q = update.callback_query
+    await q.answer("Stop request bhej di")
+    phone = q.data.split(":", 1)[1]
+    request_stop(context.application, update.effective_user.id, phone=phone)
+    try:
+        await q.edit_message_text(f"Stop request bhej di gayi: {mask_phone(phone)}", reply_markup=back_menu())
+    except Exception:
+        pass
+
+
+# ----- Admin panel -----
+async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # command version
+    if not await ensure_joined(update, context):
+        return
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("Ye sirf admin ke liye hai.")
+        return
+    # reuse logic by faking callback-like send
+    db = load_db()
+    users = db.get("users") or {}
+    lines = ["ADMIN PANEL\n"]
+    total_points = 0.0
+    total_wins = 0
+    total_accounts = 0
+    for tg_id, u in users.items():
+        accounts = (u or {}).get("accounts") or {}
+        if not accounts:
+            continue
+        lines.append(f"User: {tg_id}")
+        for phone, acc in accounts.items():
+            total_accounts += 1
+            pts = float(acc.get("total_points", 0))
+            wins = int(acc.get("total_wins", 0))
+            runs = int(acc.get("total_runs", 0))
+            last_status = acc.get("last_status", "-")
+            last_run = acc.get("last_run", "-")
+            enabled = "ON" if acc.get("enabled", True) else "OFF"
+            running = "RUNNING" if is_running(context.application, int(tg_id), phone) else "IDLE"
+            total_points += pts
+            total_wins += wins
+            lines.append(f"  {mask_phone(phone)} | pts:{int(pts)} | wins:{wins} | runs:{runs} | {enabled} | {running}")
+            lines.append(f"    last: {last_run} | status: {last_status}")
+        lines.append("")
+    lines.insert(1, f"Total users: {len(users)}")
+    lines.insert(2, f"Total accounts: {total_accounts}")
+    lines.insert(3, f"Total points claimed: {int(total_points)}")
+    lines.insert(4, f"Total wins: {total_wins}")
+    lines.insert(5, "")
+    text = "\n".join(lines)
+    if len(text) > 3800:
+        text = text[:3800] + "\n...(truncated)"
+    await update.message.reply_text(text, reply_markup=back_menu())
+
+
+async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await ensure_joined(update, context):
+        return
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(update.effective_user.id):
+        await q.edit_message_text("Ye sirf admin ke liye hai.", reply_markup=back_menu())
+        return
+
+    db = load_db()
+    users = db.get("users") or {}
+    lines = ["ADMIN PANEL\n"]
+    total_points = 0.0
+    total_wins = 0
+    total_accounts = 0
+
+    for tg_id, u in users.items():
+        accounts = (u or {}).get("accounts") or {}
+        if not accounts:
+            continue
+        lines.append(f"User: {tg_id}")
+        for phone, acc in accounts.items():
+            total_accounts += 1
+            pts = float(acc.get("total_points", 0))
+            wins = int(acc.get("total_wins", 0))
+            runs = int(acc.get("total_runs", 0))
+            last_status = acc.get("last_status", "-")
+            last_run = acc.get("last_run", "-")
+            enabled = "ON" if acc.get("enabled", True) else "OFF"
+            running = "RUNNING" if is_running(context.application, int(tg_id), phone) else "IDLE"
+            total_points += pts
+            total_wins += wins
+            lines.append(
+                f"  {mask_phone(phone)} | pts:{int(pts)} | wins:{wins} | runs:{runs} | {enabled} | {running}"
+            )
+            lines.append(f"    last: {last_run} | status: {last_status}")
+        lines.append("")
+
+    lines.insert(1, f"Total users: {len(users)}")
+    lines.insert(2, f"Total accounts: {total_accounts}")
+    lines.insert(3, f"Total points claimed: {int(total_points)}")
+    lines.insert(4, f"Total wins: {total_wins}")
+    lines.insert(5, "")
+
+    text = "\n".join(lines)
+    # Telegram message limit safety
+    if len(text) > 3800:
+        text = text[:3800] + "\n...(truncated)"
+    await q.edit_message_text(text, reply_markup=back_menu())
 
 
 # ---------------- Main ----------------
@@ -813,6 +1048,7 @@ def main():
     )
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("admin", lambda u, c: admin_panel_cmd(u, c)))
     app.add_handler(add_conv)
     app.add_handler(CallbackQueryHandler(menu_home, pattern="^home$"))
     app.add_handler(CallbackQueryHandler(status_cmd, pattern="^status$"))
@@ -820,6 +1056,9 @@ def main():
     app.add_handler(CallbackQueryHandler(remove_menu_cmd, pattern="^remove_menu$"))
     app.add_handler(CallbackQueryHandler(remove_account, pattern="^rm:"))
     app.add_handler(CallbackQueryHandler(play_now, pattern="^playnow$"))
+    app.add_handler(CallbackQueryHandler(stop_run, pattern="^stoprun$"))
+    app.add_handler(CallbackQueryHandler(stop_one, pattern="^stop:"))
+    app.add_handler(CallbackQueryHandler(admin_panel, pattern="^admin$"))
 
     print("Bot started...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
